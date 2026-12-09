@@ -15,7 +15,7 @@ async def lifespan(app):
     if meta['origin']!='simulated' or meta['sklearn_version']!=sklearn.__version__ or hashlib.sha256(path.read_bytes()).hexdigest()!=meta['sha256']:
         raise RuntimeError('Incompatible model artifact; rebuild from trusted training source')
     bundle=joblib.load(path) # local trusted build artifact only
-    if bundle['features']!=FEATURE_NAMES or 'fasting_model' not in bundle: raise RuntimeError('Feature schema mismatch')
+    if bundle['features']!=FEATURE_NAMES or 'fasting_model' not in bundle or 'reference' not in bundle: raise RuntimeError('Feature schema mismatch')
     app.state.bundle=bundle; app.state.meta=meta
     yield
 
@@ -45,5 +45,12 @@ def predict(run:dict):
     feats=checked_features(run); model=app.state.bundle['model']
     x=np.array([[feats[k] for k in FEATURE_NAMES]])
     p=model.predict_proba(x)[0]; order=np.argsort(p)[::-1]; classes=model.classes_
+    ref=app.state.bundle['reference']; median=ref['median']; scale=ref['scale']
+    distance=float(np.max(np.abs((x[0]-median)/scale))); threshold=ref['threshold']
+    variants=np.repeat(x,len(FEATURE_NAMES),axis=0)
+    idx=np.arange(len(FEATURE_NAMES)); variants[idx,idx]=median
+    effects=p[order[0]]-model.predict_proba(variants)[:,order[0]]
+    drivers=[{'feature':FEATURE_NAMES[i],'effect':float(effects[i]),'value':float(x[0,i]),'reference':float(median[i])}
+        for i in np.argsort(np.abs(effects))[::-1][:8]]
     # Model score is not a clinically calibrated probability.
-    return {'label':str(classes[order[0]]),'confidence':float(p[order[0]]),'scores':{str(k):float(v) for k,v in zip(classes,p)},'hours_fasted':fasting_estimate(run,feats),'origin':'simulated','reliability':'simulation only','model':app.state.meta['name'],'notice':'Research simulation; not a diagnosis or clinical probability.'}
+    return {'label':str(classes[order[0]]),'confidence':float(p[order[0]]),'scores':{str(k):float(v) for k,v in zip(classes,p)},'explanation':{'method':'median replacement','drivers':drivers},'novelty':{'distance':distance,'threshold':threshold,'flag':bool(distance>threshold),'low_score':bool(p[order[0]]<.6)},'hours_fasted':fasting_estimate(run,feats),'origin':'simulated','reliability':'simulation only','model':app.state.meta['name'],'notice':'Research simulation; not a diagnosis or clinical probability.'}

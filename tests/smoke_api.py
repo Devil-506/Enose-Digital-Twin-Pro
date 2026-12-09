@@ -26,6 +26,9 @@ def finished():
     s=get('/api/state'); return s if s['runs']>=1 and not s['prediction_pending'] else None
 s=wait(finished); assert s['prediction'] is not None,s['prediction_error']; assert s['prediction']['label']=='acetone',s['prediction']; assert s['last_run']['meta']['origin']=='simulated'; assert len(s['last_run']['curves']['mq135'])==300
 assert abs(sum(s['prediction']['scores'].values())-1)<1e-6
+assert len(s['prediction']['explanation']['drivers'])==8
+assert 'flag' in s['prediction']['novelty']
+assert len(m['projection']['points'])==m['training_runs']+m['holdout_runs']
 print('PASS: frontend HTTP, proxy, ML metrics, twin endpoint, hardware freshness guard, full virtual acquisition, persistence and remote ML classification')
 print('prediction:',s['prediction'])
 a=get('/api/archive'); assert a['total']>=1 and a['items'][0]['origin']=='simulated'

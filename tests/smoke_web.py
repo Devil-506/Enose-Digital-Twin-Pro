@@ -20,6 +20,13 @@ with sync_playwright() as p:
     expect(page.locator('#twin')).to_be_visible()
     page.select_option('#theme','dark')
     expect(page.frame_locator('#twinframe').locator('html')).to_have_attribute('data-theme','dark')
+    go('studio'); expect(page.locator('#studioCanvas')).to_be_visible()
+    page.select_option('#studioPart','mq138'); expect(page.locator('#studioPartTitle')).to_have_text('MQ-138')
+    page.click('#explodeView'); expect(page.locator('#explodeView')).to_have_attribute('aria-pressed','true')
+    page.click('#isolatePart'); expect(page.locator('#isolatePart')).to_have_attribute('aria-pressed','true')
+    page.click('#resetView'); expect(page.locator('#explodeView')).to_have_attribute('aria-pressed','false')
+    go('demo'); page.click('#demoNext'); expect(page.locator('#demoCounter')).to_have_text('Step 2 / 6')
+    expect(page.locator('#demoOpen')).to_have_attribute('href','#acquisition')
     go('acquisition'); expect(page.locator('#start')).to_be_enabled(timeout=30000)
     page.select_option('#source','acetone'); page.select_option('#speed','30')
     expect(page.locator('#feedback')).to_contain_text('speed accepted',timeout=10000)
@@ -32,6 +39,9 @@ with sync_playwright() as p:
     expect(page.locator('#validation')).to_contain_text('Independent synthetic holdout',timeout=30000)
     expect(page.locator('#confusion table')).to_be_visible()
     expect(page.locator('#researchResults')).to_contain_text('Fasting regression',timeout=30000)
+    expect(page.locator('#drivers .driver-row').first).to_be_visible(timeout=15000)
+    expect(page.locator('#pcaVariance')).to_contain_text('explained variance',timeout=15000)
+    page.select_option('#pcaSplit','holdout')
     go('signals'); expect(page.locator('#download')).to_be_enabled()
     with page.expect_download() as d: page.click('#download')
     assert d.value.suggested_filename=='enose-simulated-run.json'
@@ -49,7 +59,7 @@ with sync_playwright() as p:
     assert d.value.suggested_filename=='enose-synthetic-timeline.csv'
     go('hardware'); expect(page.locator('#hwBroker')).to_have_text('Offline',timeout=15000)
     page.set_viewport_size({'width':390,'height':844})
-    for route in ['overview','acquisition','twin','signals','cohort','metabolic','model','hardware']:
+    for route in ['overview','acquisition','twin','signals','cohort','metabolic','model','hardware','studio','demo']:
         go(route); page.wait_for_timeout(150)
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth+2'), route+' mobile overflow'
     assert not errors,errors

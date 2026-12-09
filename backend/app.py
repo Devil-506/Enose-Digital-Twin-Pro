@@ -117,9 +117,9 @@ async def lifespan(app):
         stop.set(); thread.join(timeout=7)
         if mqtt_client: mqtt_client.disconnect(); mqtt_client.loop_stop()
 
-app=FastAPI(title='E-Nose Digital Twin API',version='10.3',lifespan=lifespan,docs_url='/api/docs',openapi_url='/api/openapi.json',redoc_url=None)
+app=FastAPI(title='E-Nose Digital Twin API',version='11.0',lifespan=lifespan,docs_url='/api/docs',openapi_url='/api/openapi.json',redoc_url=None)
 @app.get('/api/health')
-def health(): return {'status':'ok','version':'10.3','mqtt_connected':mqtt_connected,'hardware_configured':bool(os.getenv('MQTT_HOST'))}
+def health(): return {'status':'ok','version':'11.0','mqtt_connected':mqtt_connected,'hardware_configured':bool(os.getenv('MQTT_HOST'))}
 @app.get('/api/model')
 def model():
     try: return ml_call('/metrics')
