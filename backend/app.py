@@ -25,7 +25,7 @@ def store(run, origin):
 
 def ml_call(path, body=None):
     req=Request(ML+path,data=json.dumps(body).encode() if body is not None else None,headers={'Content-Type':'application/json'})
-    with urlopen(req,timeout=5) as r: return json.load(r)
+    with urlopen(req,timeout=float(os.getenv('ML_TIMEOUT','5'))) as r: return json.load(r)
 
 class Virtual:
     def __init__(self):
