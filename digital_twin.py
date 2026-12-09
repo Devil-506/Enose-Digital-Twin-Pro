@@ -284,10 +284,12 @@ def render_digital_twin_html(state):
     health_col = pal["good"] if health >= 80 else (pal["warn"] if health >= 50 else pal["bad"])
 
     return f"""<!doctype html>
-<html dir="{rtl}">
+<html dir="{rtl}" data-theme="{theme}">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
+  @media (prefers-reduced-motion: reduce) {{ *, *::before, *::after {{ animation: none !important; transition: none !important; }} }}
   * {{ box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }}
   body {{ background: transparent; color: {pal['text']}; }}
   .twin-shell {{

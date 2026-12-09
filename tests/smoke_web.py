@@ -11,6 +11,15 @@ with sync_playwright() as p:
     expect(page.locator('#connection')).to_contain_text('API connected',timeout=30000)
     expect(page.locator('#validation')).to_contain_text('Independent synthetic holdout',timeout=30000)
     expect(page.locator('#start')).to_be_enabled(timeout=30000)
+    page.select_option('#theme','light')
+    expect(page.locator('html')).to_have_attribute('data-theme','light')
+    expect(page.frame_locator('#twinframe').locator('html')).to_have_attribute('data-theme','light')
+    page.reload(wait_until='domcontentloaded')
+    expect(page.locator('#theme')).to_have_value('light')
+    page.select_option('#theme','dark')
+    expect(page.locator('html')).to_have_attribute('data-theme','dark')
+    expect(page.frame_locator('#twinframe').locator('html')).to_have_attribute('data-theme','dark')
+    expect(page.locator('#start')).to_be_enabled(timeout=30000)
     page.select_option('#source','acetone'); page.select_option('#speed','30')
     expect(page.locator('#feedback')).to_contain_text('speed accepted',timeout=10000)
     expect(page.locator('#start')).to_be_enabled(timeout=10000)
@@ -23,6 +32,8 @@ with sync_playwright() as p:
     expect(page.locator('#download')).to_be_enabled()
     with page.expect_download() as d: page.click('#download')
     assert d.value.suggested_filename=='enose-simulated-run.json'
+    with page.expect_download() as csv: page.click('#downloadCsv')
+    assert csv.value.suggested_filename=='enose-simulated-run.csv'
     expect(page.locator('#physical')).to_be_disabled()
     page.set_viewport_size({'width':390,'height':844}); page.wait_for_timeout(600)
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth+2'), 'Mobile horizontal overflow'

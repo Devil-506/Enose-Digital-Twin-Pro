@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager, closing
 from collections import deque
 from urllib.request import Request, urlopen
 from fastapi import FastAPI, HTTPException, Response
+from typing import Literal
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 import db, alerts
@@ -137,14 +138,15 @@ def command(cmd:Command):
         else: raise HTTPException(422,'Unknown command')
     return {'ok':True}
 @app.get('/api/twin/state')
-def twin_state(mode:str='virtual'):
+def twin_state(mode:str='virtual', theme:Literal['light','dark']='dark'):
     with lock:
-        if mode=='virtual': return virtual.twin()
+        if mode=='virtual': return {**virtual.twin(), 'theme':theme}
         if mode!='hardware': raise HTTPException(422,'Unknown mode')
         if not mqtt_connected or not hardware.get('received') or time.monotonic()-hardware['received']>=5: raise HTTPException(503,'Hardware telemetry unavailable or stale')
-        r=hardware['raw']; return build_twin_state(mode='mqtt',device_id='physical-device',fsm_state=r['state'],elapsed_s=r['elapsed_s'],uptime_s=r['t'],rs=r['rs'],ref_rs=r['ref'],volts=r['volts'],temp=r['temp'],rh=r['rh'],duty=r['duty'],cfg=cfg,active_alerts=hardware_monitor.visible(),theme='dark')
+        r=hardware['raw']; return build_twin_state(mode='mqtt',device_id='physical-device',fsm_state=r['state'],elapsed_s=r['elapsed_s'],uptime_s=r['t'],rs=r['rs'],ref_rs=r['ref'],volts=r['volts'],temp=r['temp'],rh=r['rh'],duty=r['duty'],cfg=cfg,active_alerts=hardware_monitor.visible(),theme=theme)
 @app.get('/api/twin',response_class=HTMLResponse)
-def twin(mode:str='virtual'):
-    markup=render_digital_twin_html(twin_state(mode)); mode='hardware' if mode=='hardware' else 'virtual'
-    refresh='''<script>let busy=false; async function syncTwin(){if(busy)return;busy=true;try{const r=await fetch('/api/twin/state?mode=MODE',{cache:'no-store'});if(!r.ok)throw Error();Object.assign(STATE,await r.json());renderFSM();renderSensorBars();selectComp(selectedComp);renderMetabolic();renderDiag();const put=(id,v)=>{const e=document.getElementById(id);if(e)e.textContent=v};const attr=(id,k,v)=>{const e=document.getElementById(id);if(e)e.setAttribute(k,v)};put('devMeta','ID: '+STATE.device_id+' · '+STATE.uptime_s+'s · nominal '+STATE.vcc+'V');put('healthVal',STATE.diag.health_score+'%');put('p1Duty','P1 '+Math.round(STATE.pump_dose*100/255)+'%');put('p2Duty','P2 '+Math.round(STATE.pump_purge*100/255)+'%');put('gasLevel','VOC response proxy '+Math.round(STATE.chamber_gas_frac*100)+'%');put('bmeValue',STATE.temp+'°C · '+STATE.rh+'%');put('espState','State: '+STATE.fsm_state+' · 5 Hz');put('railValue','A0–A3 · nominal '+STATE.vcc+'V');for(let i=0;i<4;i++)put('oled'+i,STATE.oled_lines[i]||'');attr('gasGlow0','stop-color',STATE.gas_color);attr('gasGlow0','stop-opacity',0.08+0.38*STATE.chamber_gas_frac);attr('gasGlow1','stop-color',STATE.gas_color);attr('doseFlow','opacity',STATE.pump_dose?0.85:0);attr('doseFlow','stroke',STATE.gas_color);attr('purgeFlow','opacity',STATE.pump_purge?0.85:0);attr('exhaustFlow','opacity',STATE.pump_dose||STATE.pump_purge?0.7:0);attr('exhaustFlow','stroke',STATE.pump_purge?'#38bdf8':STATE.gas_color);document.getElementById('syncStatus').textContent='Live synchronized · '+STATE.fsm_state;}catch(e){document.getElementById('syncStatus').textContent='Telemetry unavailable — last snapshot';}finally{busy=false;}}setInterval(syncTwin,1000);</script>'''.replace('MODE',mode)
-    return HTMLResponse(markup.replace('</body>','<div id="syncStatus" style="position:fixed;bottom:0;right:0;background:#111b2e;color:#e2e8f0;padding:5px 12px;font:12px sans-serif">Synchronizing…</div>'+refresh+'</body>'),headers={'Cache-Control':'no-store'})
+def twin(mode:str='virtual', theme:Literal['light','dark']='dark'):
+    markup=render_digital_twin_html(twin_state(mode,theme)); mode='hardware' if mode=='hardware' else 'virtual'
+    refresh='''<script>let busy=false; async function syncTwin(){if(busy)return;busy=true;try{const r=await fetch('/api/twin/state?mode=MODE&theme=THEME',{cache:'no-store'});if(!r.ok)throw Error();Object.assign(STATE,await r.json());renderFSM();renderSensorBars();selectComp(selectedComp);renderMetabolic();renderDiag();const put=(id,v)=>{const e=document.getElementById(id);if(e)e.textContent=v};const attr=(id,k,v)=>{const e=document.getElementById(id);if(e)e.setAttribute(k,v)};put('devMeta','ID: '+STATE.device_id+' · '+STATE.uptime_s+'s · nominal '+STATE.vcc+'V');put('healthVal',STATE.diag.health_score+'%');put('p1Duty','P1 '+Math.round(STATE.pump_dose*100/255)+'%');put('p2Duty','P2 '+Math.round(STATE.pump_purge*100/255)+'%');put('gasLevel','VOC response proxy '+Math.round(STATE.chamber_gas_frac*100)+'%');put('bmeValue',STATE.temp+'°C · '+STATE.rh+'%');put('espState','State: '+STATE.fsm_state+' · 5 Hz');put('railValue','A0–A3 · nominal '+STATE.vcc+'V');for(let i=0;i<4;i++)put('oled'+i,STATE.oled_lines[i]||'');attr('gasGlow0','stop-color',STATE.gas_color);attr('gasGlow0','stop-opacity',0.08+0.38*STATE.chamber_gas_frac);attr('gasGlow1','stop-color',STATE.gas_color);attr('doseFlow','opacity',STATE.pump_dose?0.85:0);attr('doseFlow','stroke',STATE.gas_color);attr('purgeFlow','opacity',STATE.pump_purge?0.85:0);attr('exhaustFlow','opacity',STATE.pump_dose||STATE.pump_purge?0.7:0);attr('exhaustFlow','stroke',STATE.pump_purge?'#38bdf8':STATE.gas_color);document.getElementById('syncStatus').textContent='Live synchronized · '+STATE.fsm_state;}catch(e){document.getElementById('syncStatus').textContent='Telemetry unavailable — last snapshot';}finally{busy=false;}}setInterval(syncTwin,1000);</script>'''.replace('MODE',mode).replace('THEME',theme)
+    sync_bg,sync_fg=('#ffffff','#132940') if theme=='light' else ('#111b2e','#e2e8f0')
+    return HTMLResponse(markup.replace('</body>',f'<div id="syncStatus" role="status" style="position:fixed;bottom:0;right:0;background:{sync_bg};color:{sync_fg};padding:5px 12px;font:12px sans-serif">Synchronizing…</div>'+refresh+'</body>'),headers={'Cache-Control':'no-store'})
