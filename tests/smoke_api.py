@@ -1,5 +1,5 @@
 """HTTP-level smoke test of complete proxy/API/ML stack."""
-import json, os, time, urllib.request, urllib.error
+import json, os, time, urllib.request, urllib.error, urllib.parse
 BASE=os.getenv('ENOSE_WEB_URL','http://localhost:8080').rstrip('/')
 def get(path, body=None):
     req=urllib.request.Request(BASE+path, data=json.dumps(body).encode() if body is not None else None, headers={'Content-Type':'application/json'})
@@ -28,3 +28,8 @@ s=wait(finished); assert s['prediction'] is not None,s['prediction_error']; asse
 assert abs(sum(s['prediction']['scores'].values())-1)<1e-6
 print('PASS: frontend HTTP, proxy, ML metrics, twin endpoint, hardware freshness guard, full virtual acquisition, persistence and remote ML classification')
 print('prediction:',s['prediction'])
+a=get('/api/archive'); assert a['total']>=1 and a['items'][0]['origin']=='simulated'
+r=get('/api/archive/'+urllib.parse.quote(a['items'][0]['run_id'],safe='')); assert len(r['curves']['mq135'])==300
+assert get('/api/campaign')['status']=='idle'
+assert get('/api/metabolic')['origin']=='simulated'
+print('PASS: archive metadata, complete stored curves, simulation-only metabolic and campaign endpoints')

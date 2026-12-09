@@ -354,12 +354,12 @@ def render_digital_twin_html(state):
   .health-val {{ font-size: 14px; font-weight: 800; color: {health_col}; }}
   .health-lbl {{ font-size: 11px; color: {pal['muted']}; font-weight: 600; }}
 
-  .view-tabs {{
-    display: inline-flex; gap: 6px; margin: 12px 0; flex-wrap: wrap;
+   .view-tabs {{
+    display: flex; gap: 6px; margin: 12px 0; flex-wrap: wrap;
     background: {pal['card2']}; padding: 4px; border-radius: 12px; border: 1px solid {pal['border']};
   }}
-  .vtab {{
-    cursor: pointer; border: 1px solid transparent; background: transparent;
+   .vtab {{
+    flex: 1 1 160px; min-width: 0; cursor: pointer; border: 1px solid transparent; background: transparent;
     color: {pal['muted']}; padding: 6px 14px; border-radius: 9px; font-size: 12.5px; font-weight: 600;
     transition: all 0.22s ease;
   }}
@@ -391,6 +391,7 @@ def render_digital_twin_html(state):
   .clickable {{ cursor: pointer; transition: opacity 0.2s; }}
   .clickable:hover {{ opacity: 0.88; }}
 
+  @media (max-width: 600px) {{ .twin-shell {{ padding: 10px; }} .schematic-box {{ min-height: 0; }} svg.twin-svg {{ height: auto; aspect-ratio: 760 / 430; }} .vtab {{ flex:1 1 100%; }} .sub-card {{ flex-wrap:wrap; }} .kv-grid {{ grid-template-columns:1fr; }} }}
   .inspector {{
     background: {pal['card']}; border: 1px solid {pal['border']}; border-radius: 12px;
     padding: 14px; display: flex; flex-direction: column; justify-content: space-between; gap: 10px;
@@ -526,7 +527,7 @@ def render_digital_twin_html(state):
             <rect x="245" y="60" width="315" height="220" rx="18" fill="{pal['chamber']}" stroke="{pal['border']}" stroke-width="2.5"/>
             <rect x="245" y="60" width="315" height="220" rx="18" fill="url(#chamberGlow)"/>
             <text x="260" y="82" fill="{pal['muted']}" font-size="11" font-weight="700">{html.escape(ui['chamber'])}</text>
-            <text id="gasLevel" x="545" y="82" text-anchor="end" fill="{pal['accent']}" font-size="11" font-weight="700">VOC {int(state['chamber_gas_frac']*100)}%</text>
+            <text id="gasLevel" x="545" y="104" text-anchor="end" fill="{pal['accent']}" font-size="11" font-weight="700">VOC {int(state['chamber_gas_frac']*100)}%</text>
           </g>
 
           <!-- 4 MOX Sensor Modules inside Chamber -->

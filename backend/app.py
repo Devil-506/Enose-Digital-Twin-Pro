@@ -14,10 +14,12 @@ from digital_twin import build_twin_state, render_digital_twin_html
 from emulator.config import load_config
 from emulator.device import Device
 from emulator.world import World, SOURCES
+from emulator.campaign import run_campaign, run_timeline
 from devicelink import valid_raw
 
 log=logging.getLogger('enose'); cfg=load_config(); DATA=Path(os.getenv('DATA_DIR','data')); ML=os.getenv('ML_URL', 'http://'+os.getenv('ML_HOSTPORT','localhost:8001')).rstrip('/')
 lock=threading.RLock(); stop=threading.Event(); virtual=None; hardware={}; hardware_monitor=alerts.LiveMonitor(); mqtt_client=None; mqtt_connected=False
+study_lock=threading.Lock(); study={'status':'idle','done':0,'total':0,'message':'No campaign started','finished_at':0.0}
 
 def store(run, origin):
     DATA.mkdir(parents=True,exist_ok=True)
@@ -109,9 +111,9 @@ async def lifespan(app):
         stop.set(); thread.join(timeout=7)
         if mqtt_client: mqtt_client.disconnect(); mqtt_client.loop_stop()
 
-app=FastAPI(title='E-Nose Digital Twin API',version='10.0',lifespan=lifespan,docs_url='/api/docs',openapi_url='/api/openapi.json',redoc_url=None)
+app=FastAPI(title='E-Nose Digital Twin API',version='10.2',lifespan=lifespan,docs_url='/api/docs',openapi_url='/api/openapi.json',redoc_url=None)
 @app.get('/api/health')
-def health(): return {'status':'ok','version':'10.0','mqtt_connected':mqtt_connected,'hardware_configured':bool(os.getenv('MQTT_HOST'))}
+def health(): return {'status':'ok','version':'10.2','mqtt_connected':mqtt_connected,'hardware_configured':bool(os.getenv('MQTT_HOST'))}
 @app.get('/api/model')
 def model():
     try: return ml_call('/metrics')
@@ -120,7 +122,7 @@ def model():
 def state():
     with lock:
         v=virtual; t=v.twin(); r=v.last_run
-        return {'twin':t,'source':v.world.source,'speed':v.speed,'history':list(v.history),'runs':v.count,'prediction':v.pred,'prediction_pending':v.pending,'prediction_error':v.pred_error,'last_run':r if r else None,'hardware':{'connected':mqtt_connected,'fresh':bool(hardware.get('received') and time.monotonic()-hardware['received']<5)}}
+        return {'twin':t,'source':v.world.source,'speed':v.speed,'history':list(v.history),'runs':v.count,'prediction':v.pred,'prediction_pending':v.pending,'prediction_error':v.pred_error,'last_run':r if r else None,'hardware':{'configured':bool(os.getenv('MQTT_HOST')),'connected':mqtt_connected,'fresh':bool(hardware.get('received') and time.monotonic()-hardware['received']<5)}}
 class Command(BaseModel):
     action:str; source:str='clean'; speed:int=Field(20,ge=1,le=30)
 @app.post('/api/command')
@@ -137,6 +139,82 @@ def command(cmd:Command):
         elif cmd.action in ('abort','purge'): v.device.handle({'cmd':cmd.action})
         else: raise HTTPException(422,'Unknown command')
     return {'ok':True}
+
+# Only the simulation database is exposed by the public demo.
+def archive_connection():
+    DATA.mkdir(parents=True,exist_ok=True)
+    conn=db.connect(str(DATA/'simulated.db')); conn.row_factory=sqlite3.Row
+    return conn
+
+def record_row(row, full=False):
+    data=dict(row); meta=json.loads(data.pop('meta') or '{}')
+    if db.origin_for(data.get('device'),meta)!='simulated':
+        raise HTTPException(404,'Simulation record not found')
+    feats=json.loads(data.pop('features','{}') or '{}')
+    data.update(origin='simulated',hours_fasted=meta.get('hours_fasted'),clock=meta.get('clock'),events=meta.get('events'),confounder=meta.get('confounder'),study=meta.get('study'),mq138_peak=feats.get('mq138_peak'))
+    if full:
+        data.update(meta=meta,features=feats,curves=json.loads(data['curves']),temp=meta.get('temp'),rh_base=meta.get('rh_base'),rh_peak=meta.get('rh_peak'))
+    return data
+
+@app.get('/api/archive')
+def archive(label:str='', offset:int=0, limit:int=25):
+    offset=max(0,min(offset,100000)); limit=max(1,min(limit,100))
+    where=" WHERE json_extract(meta,'$.origin')='simulated'"
+    params=[]
+    if label: where+=' AND label=?'; params.append(label)
+    with closing(archive_connection()) as conn:
+        count=conn.execute('SELECT COUNT(*) FROM runs'+where,params).fetchone()[0]
+        rows=conn.execute('SELECT run_id,ts,device,subject,day,label,meta,features FROM runs'+where+' ORDER BY id DESC LIMIT ? OFFSET ?',params+[limit,offset]).fetchall()
+        totals=conn.execute("SELECT COUNT(*),COUNT(DISTINCT subject) FROM runs WHERE json_extract(meta,'$.origin')='simulated'").fetchone()
+        classes=conn.execute("SELECT label,COUNT(*) FROM runs WHERE json_extract(meta,'$.origin')='simulated' GROUP BY label ORDER BY label").fetchall()
+    return {'items':[record_row(r) for r in rows],'count':count,'offset':offset,'limit':limit,'total':totals[0],'subjects':totals[1],'classes':dict((r[0],r[1]) for r in classes)}
+
+@app.get('/api/archive/{run_id}')
+def archive_detail(run_id:str):
+    with closing(archive_connection()) as conn:
+        row=conn.execute("SELECT run_id,ts,device,subject,day,label,meta,features,curves FROM runs WHERE run_id=? AND json_extract(meta,'$.origin')='simulated'",(run_id,)).fetchone()
+    if row is None: raise HTTPException(404,'Simulation record not found')
+    return record_row(row,True)
+
+@app.get('/api/metabolic')
+def metabolic():
+    with closing(archive_connection()) as conn:
+        rows=conn.execute("SELECT run_id,ts,device,subject,day,label,meta,features FROM runs WHERE json_extract(meta,'$.origin')='simulated' AND json_extract(meta,'$.clock') IS NOT NULL AND json_extract(meta,'$.hours_fasted') IS NOT NULL ORDER BY id DESC LIMIT 240").fetchall()
+    items=sorted([record_row(r) for r in rows],key=lambda r:(r['subject'],r['ts']))
+    return {'items':items,'origin':'simulated','limit':240}
+
+class CampaignRequest(BaseModel):
+    preset:Literal['gases','breath','profiles','timeline']
+    seed:int=Field(47,ge=0,le=9999)
+
+def study_worker(preset,seed,study_id):
+    def progress(done,total):
+        with study_lock: study.update(done=done,total=total)
+    try:
+        plans={'gases':{'clean':2,'ethanol':2,'acetone':2,'ammonia':2},'breath':{'breath_fed':4,'breath_fasted':4},'profiles':{'breath_healthy':2,'breath_ketosis':2,'breath_fermentation':2,'breath_infection_like':2}}
+        if preset=='timeline': runs=run_timeline(n_subjects=2,n_days=2,seed=seed,cfg=cfg,progress=progress,device_id='emu-'+study_id)
+        else: runs=run_campaign(plans[preset],seed=seed,n_subjects=4,n_days=2,cfg=cfg,progress=progress,device_id='emu-'+study_id)
+        for r in runs:
+            r['subject']=study_id+'-'+r['subject']; r['meta']={**r.get('meta',{}),'study':study_id,'preset':preset}; store(r,'simulated')
+        with study_lock: study.update(status='complete',done=len(runs),total=len(runs),message=f'{len(runs)} synthetic measurements saved',finished_at=time.monotonic())
+    except Exception:
+        log.exception('Campaign failed')
+        with study_lock: study.update(status='failed',message='Campaign failed; check server logs',finished_at=time.monotonic())
+
+@app.get('/api/campaign')
+def campaign_status():
+    with study_lock: return {k:v for k,v in study.items() if k!='finished_at'}
+
+@app.post('/api/campaign',status_code=202)
+def campaign_start(req:CampaignRequest):
+    with study_lock:
+        if study['status']=='running': raise HTTPException(409,'A campaign is already running')
+        if study['finished_at'] and time.monotonic()-study['finished_at']<15: raise HTTPException(429,'Wait 15 seconds between campaigns')
+        sid=uuid.uuid4().hex[:8]; study.update(status='running',done=0,total=12 if req.preset=='timeline' else 8,message='Generating synthetic measurements',study_id=sid)
+        snapshot={k:v for k,v in study.items() if k!='finished_at'}
+    threading.Thread(target=study_worker,args=(req.preset,req.seed,sid),daemon=True).start()
+    return snapshot
+
 @app.get('/api/twin/state')
 def twin_state(mode:str='virtual', theme:Literal['light','dark']='dark'):
     with lock:
@@ -147,6 +225,6 @@ def twin_state(mode:str='virtual', theme:Literal['light','dark']='dark'):
 @app.get('/api/twin',response_class=HTMLResponse)
 def twin(mode:str='virtual', theme:Literal['light','dark']='dark'):
     markup=render_digital_twin_html(twin_state(mode,theme)); mode='hardware' if mode=='hardware' else 'virtual'
-    refresh='''<script>let busy=false; async function syncTwin(){if(busy)return;busy=true;try{const r=await fetch('/api/twin/state?mode=MODE&theme=THEME',{cache:'no-store'});if(!r.ok)throw Error();Object.assign(STATE,await r.json());renderFSM();renderSensorBars();selectComp(selectedComp);renderMetabolic();renderDiag();const put=(id,v)=>{const e=document.getElementById(id);if(e)e.textContent=v};const attr=(id,k,v)=>{const e=document.getElementById(id);if(e)e.setAttribute(k,v)};put('devMeta','ID: '+STATE.device_id+' · '+STATE.uptime_s+'s · nominal '+STATE.vcc+'V');put('healthVal',STATE.diag.health_score+'%');put('p1Duty','P1 '+Math.round(STATE.pump_dose*100/255)+'%');put('p2Duty','P2 '+Math.round(STATE.pump_purge*100/255)+'%');put('gasLevel','VOC response proxy '+Math.round(STATE.chamber_gas_frac*100)+'%');put('bmeValue',STATE.temp+'°C · '+STATE.rh+'%');put('espState','State: '+STATE.fsm_state+' · 5 Hz');put('railValue','A0–A3 · nominal '+STATE.vcc+'V');for(let i=0;i<4;i++)put('oled'+i,STATE.oled_lines[i]||'');attr('gasGlow0','stop-color',STATE.gas_color);attr('gasGlow0','stop-opacity',0.08+0.38*STATE.chamber_gas_frac);attr('gasGlow1','stop-color',STATE.gas_color);attr('doseFlow','opacity',STATE.pump_dose?0.85:0);attr('doseFlow','stroke',STATE.gas_color);attr('purgeFlow','opacity',STATE.pump_purge?0.85:0);attr('exhaustFlow','opacity',STATE.pump_dose||STATE.pump_purge?0.7:0);attr('exhaustFlow','stroke',STATE.pump_purge?'#38bdf8':STATE.gas_color);document.getElementById('syncStatus').textContent='Live synchronized · '+STATE.fsm_state;}catch(e){document.getElementById('syncStatus').textContent='Telemetry unavailable — last snapshot';}finally{busy=false;}}setInterval(syncTwin,1000);</script>'''.replace('MODE',mode).replace('THEME',theme)
+    refresh='''<script>let busy=false; async function syncTwin(){if(busy)return;busy=true;try{const r=await fetch('/api/twin/state?mode=MODE&theme=THEME',{cache:'no-store'});if(!r.ok)throw Error();Object.assign(STATE,await r.json());renderFSM();renderSensorBars();selectComp(selectedComp);renderMetabolic();renderDiag();const put=(id,v)=>{const e=document.getElementById(id);if(e)e.textContent=v};const attr=(id,k,v)=>{const e=document.getElementById(id);if(e)e.setAttribute(k,v)};put('devMeta','ID: '+STATE.device_id+' · '+STATE.uptime_s+'s · nominal '+STATE.vcc+'V');put('healthVal',STATE.diag.health_score+'%');put('p1Duty','P1 '+Math.round(STATE.pump_dose*100/255)+'%');put('p2Duty','P2 '+Math.round(STATE.pump_purge*100/255)+'%');put('gasLevel','VOC '+Math.round(STATE.chamber_gas_frac*100)+'%');put('bmeValue',STATE.temp+'°C · '+STATE.rh+'%');put('espState','State: '+STATE.fsm_state+' · 5 Hz');put('railValue','A0–A3 · nominal '+STATE.vcc+'V');for(let i=0;i<4;i++)put('oled'+i,STATE.oled_lines[i]||'');attr('gasGlow0','stop-color',STATE.gas_color);attr('gasGlow0','stop-opacity',0.08+0.38*STATE.chamber_gas_frac);attr('gasGlow1','stop-color',STATE.gas_color);attr('doseFlow','opacity',STATE.pump_dose?0.85:0);attr('doseFlow','stroke',STATE.gas_color);attr('purgeFlow','opacity',STATE.pump_purge?0.85:0);attr('exhaustFlow','opacity',STATE.pump_dose||STATE.pump_purge?0.7:0);attr('exhaustFlow','stroke',STATE.pump_purge?'#38bdf8':STATE.gas_color);document.getElementById('syncStatus').textContent='Live synchronized · '+STATE.fsm_state;}catch(e){document.getElementById('syncStatus').textContent='Telemetry unavailable — last snapshot';}finally{busy=false;}}setInterval(syncTwin,1000);</script>'''.replace('MODE',mode).replace('THEME',theme)
     sync_bg,sync_fg=('#ffffff','#132940') if theme=='light' else ('#111b2e','#e2e8f0')
-    return HTMLResponse(markup.replace('</body>',f'<div id="syncStatus" role="status" style="position:fixed;bottom:0;right:0;background:{sync_bg};color:{sync_fg};padding:5px 12px;font:12px sans-serif">Synchronizing…</div>'+refresh+'</body>'),headers={'Cache-Control':'no-store'})
+    return HTMLResponse(markup.replace('</body>',f'<div id="syncStatus" role="status" style="position:relative;text-align:right;margin-top:8px;background:{sync_bg};color:{sync_fg};padding:5px 12px;font:12px sans-serif">Synchronizing…</div>'+refresh+'</body>'),headers={'Cache-Control':'no-store'})
