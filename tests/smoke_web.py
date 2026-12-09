@@ -31,6 +31,7 @@ with sync_playwright() as p:
     go('model'); expect(page.locator('#prediction')).to_have_text('acetone',timeout=20000)
     expect(page.locator('#validation')).to_contain_text('Independent synthetic holdout',timeout=30000)
     expect(page.locator('#confusion table')).to_be_visible()
+    expect(page.locator('#researchResults')).to_contain_text('Fasting regression',timeout=30000)
     go('signals'); expect(page.locator('#download')).to_be_enabled()
     with page.expect_download() as d: page.click('#download')
     assert d.value.suggested_filename=='enose-simulated-run.json'
@@ -43,6 +44,9 @@ with sync_playwright() as p:
     go('metabolic'); expect(page.locator('#metRows tr').first).to_be_visible(timeout=15000)
     expect(page.locator('#metCount')).to_have_text('6')
     expect(page.locator('#metStatus')).to_contain_text('Known simulated input')
+    page.click('#estimateTimeline'); expect(page.locator('#estimateStatus')).to_contain_text('Completed',timeout=30000)
+    with page.expect_download() as d: page.click('#exportTimeline')
+    assert d.value.suggested_filename=='enose-synthetic-timeline.csv'
     go('hardware'); expect(page.locator('#hwBroker')).to_have_text('Offline',timeout=15000)
     page.set_viewport_size({'width':390,'height':844})
     for route in ['overview','acquisition','twin','signals','cohort','metabolic','model','hardware']:

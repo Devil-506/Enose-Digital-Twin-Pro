@@ -12,9 +12,11 @@ def test_model_contract(run):
         assert client.get('/health').status_code==200
         m=client.get('/metrics').json(); assert m['origin']=='simulated' and m['holdout_runs']>0
         assert 0<=m['holdout_balanced_accuracy']<=1
+        assert m['research']['origin']=='simulated' and m['research']['regression']['holdout_runs']>0
         res=client.post('/predict',json=run); assert res.status_code==200,res.text
         p=res.json(); assert p['label'] in m['classes']; assert abs(sum(p['scores'].values())-1)<1e-6
         hardware={**run,'meta':{'origin':'hardware'}}; assert client.post('/predict',json=hardware).status_code==422
+        assert client.post('/fasting/batch',json=[hardware]).status_code==422
         malformed={**run,'curves':{}}; assert client.post('/predict',json=malformed).status_code==422
 
 def test_virtual_and_storage(tmp_path,run,monkeypatch):

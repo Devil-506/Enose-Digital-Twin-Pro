@@ -33,7 +33,7 @@ def ml_call(path, body=None):
 class Virtual:
     def __init__(self):
         self.world=World(cfg,seed=47); self.device=Device(self.world,cfg,'emu-web-'+uuid.uuid4().hex[:8]); self.device.skip_warmup()
-        self.monitor=alerts.LiveMonitor(); self.history=deque(maxlen=180); self.last_run=None; self.pred=None; self.pred_error=None; self.speed=20; self.count=0; self.pending=False; self.last_alert_t=0
+        self.monitor=alerts.LiveMonitor(); self.history=deque(maxlen=180); self.last_run=None; self.pred=None; self.pred_error=None; self.speed=20; self.count=0; self.pending=False; self.last_alert_t=0; self.scenario='normal'
         for _ in range(1000):
             if self.device.state=='READY': break
             self.device.tick()
@@ -44,26 +44,32 @@ class Virtual:
             self.monitor.update(self.world.t,raw['state'],raw['rs'],raw['ref'],raw['volts'],raw['rh'],raw['temp'],raw['duty']); self.last_alert_t=self.world.t
         runs=self.device.pop_runs()
         if runs:
+            for run in runs: run['meta']['scenario']=self.scenario
             self.last_run=runs[-1]; self.count+=len(runs); self.pred=None; self.pred_error=None; self.pending=True
         return runs
     def twin(self):
         d=self.device; w=self.world
         return build_twin_state(mode='virtual',device_id=d.id,fsm_state=d.state,elapsed_s=w.t-d.state_start,uptime_s=w.t,rs=d.rs,ref_rs=d.ref_rs,volts=d.volts,temp=d.temp,rh=d.rh,duty=d.duty,oled_lines=d.oled_lines(),cfg=cfg,active_alerts=self.monitor.visible(),last_pred=self.pred,source_hint=w.source,chamber_gas_frac=w.f,vcc=w.vcc,theme='dark')
 
+def process_run(v,run):
+    try:
+        store(run,'simulated')
+        eligible=run['label'] in ('clean','ethanol','acetone','ammonia','breath_fed','breath_fasted') and run['meta'].get('scenario')=='normal'
+        pred=ml_call('/predict',run) if eligible else None
+        with lock:
+            if virtual is v and v.last_run is run:
+                v.pred=pred; v.pending=False; v.pred_error=None if pred else 'Model not applied: fault or sample outside validated synthetic classes'
+    except Exception as exc:
+        log.warning('Run processing: %s',type(exc).__name__)
+        with lock:
+            if virtual is v: v.pred_error='Model or storage unavailable'; v.pending=False
+
 def loop():
-    global virtual
     while not stop.wait(.2):
         try:
             with lock: v=virtual; runs=v.step()
             for run in runs:
-                try:
-                    store(run,'simulated'); pred=ml_call('/predict',run) if run['label'] in ('clean','ethanol','acetone','ammonia','breath_fed','breath_fasted') else None
-                    with lock:
-                        if virtual is v and v.last_run is run: v.pred=pred; v.pending=False; v.pred_error=None if pred else 'Scenario outside model classes'
-                except Exception as exc:
-                    log.warning('Run processing: %s',type(exc).__name__)
-                    with lock:
-                        if virtual is v: v.pred_error='Model or storage unavailable'; v.pending=False
+                threading.Thread(target=process_run,args=(v,run),daemon=True).start()
         except Exception: log.exception('Simulation tick failed')
 
 def mqtt_start():
@@ -111,9 +117,9 @@ async def lifespan(app):
         stop.set(); thread.join(timeout=7)
         if mqtt_client: mqtt_client.disconnect(); mqtt_client.loop_stop()
 
-app=FastAPI(title='E-Nose Digital Twin API',version='10.2',lifespan=lifespan,docs_url='/api/docs',openapi_url='/api/openapi.json',redoc_url=None)
+app=FastAPI(title='E-Nose Digital Twin API',version='10.3',lifespan=lifespan,docs_url='/api/docs',openapi_url='/api/openapi.json',redoc_url=None)
 @app.get('/api/health')
-def health(): return {'status':'ok','version':'10.2','mqtt_connected':mqtt_connected,'hardware_configured':bool(os.getenv('MQTT_HOST'))}
+def health(): return {'status':'ok','version':'10.3','mqtt_connected':mqtt_connected,'hardware_configured':bool(os.getenv('MQTT_HOST'))}
 @app.get('/api/model')
 def model():
     try: return ml_call('/metrics')
@@ -122,15 +128,26 @@ def model():
 def state():
     with lock:
         v=virtual; t=v.twin(); r=v.last_run
-        return {'twin':t,'source':v.world.source,'speed':v.speed,'history':list(v.history),'runs':v.count,'prediction':v.pred,'prediction_pending':v.pending,'prediction_error':v.pred_error,'last_run':r if r else None,'hardware':{'configured':bool(os.getenv('MQTT_HOST')),'connected':mqtt_connected,'fresh':bool(hardware.get('received') and time.monotonic()-hardware['received']<5)}}
+        return {'twin':t,'source':v.world.source,'scenario':v.scenario,'speed':v.speed,'history':list(v.history),'runs':v.count,'prediction':v.pred,'prediction_pending':v.pending,'prediction_error':v.pred_error,'last_run':r if r else None,'hardware':{'configured':bool(os.getenv('MQTT_HOST')),'connected':mqtt_connected,'fresh':bool(hardware.get('received') and time.monotonic()-hardware['received']<5)}}
 class Command(BaseModel):
     action:str; source:str='clean'; speed:int=Field(20,ge=1,le=30)
+    scenario:Literal['normal','weak_pump','sensor_fault','high_noise','chamber_leak']='normal'
 @app.post('/api/command')
 def command(cmd:Command):
     global virtual
     with lock:
         v=virtual
-        if cmd.action=='reset': virtual=Virtual()
+        if cmd.action=='reset':
+            if v.pending: raise HTTPException(409,'Wait for the current run to finish processing')
+            virtual=Virtual()
+        elif cmd.action=='scenario':
+            if v.pending or v.device.start_requested or v.device.state!='READY': raise HTTPException(409,'Change scenario only when READY')
+            w=v.world; w.dose_scale=1.0; w.stuck=[None]*4; w.noise_mult=1.0; w.leak_level=0.0
+            if cmd.scenario=='weak_pump': w.dose_scale=.25
+            elif cmd.scenario=='sensor_fault': w.stuck[3]=100.0
+            elif cmd.scenario=='high_noise': w.noise_mult=15.0
+            elif cmd.scenario=='chamber_leak': w.leak_level=.25
+            v.scenario=cmd.scenario; v.device.handle({'cmd':'purge'})
         elif cmd.action=='speed': v.speed=cmd.speed
         elif cmd.action=='start':
             if v.device.state!='READY' or v.pending or v.device.start_requested: raise HTTPException(409,'Wait until READY and previous prediction completed')
@@ -200,6 +217,24 @@ def study_worker(preset,seed,study_id):
     except Exception:
         log.exception('Campaign failed')
         with study_lock: study.update(status='failed',message='Campaign failed; check server logs',finished_at=time.monotonic())
+
+class EstimateRequest(BaseModel):
+    subject:str=Field(min_length=1,max_length=80)
+
+@app.post('/api/metabolic/estimate')
+def metabolic_estimate(req:EstimateRequest):
+    with closing(archive_connection()) as conn:
+        rows=conn.execute("SELECT run_id,ts,device,subject,day,label,meta,features,curves FROM runs WHERE subject=? AND json_extract(meta,'$.origin')='simulated' AND json_extract(meta,'$.hours_fasted') IS NOT NULL AND json_extract(meta,'$.clock') IS NOT NULL ORDER BY ts LIMIT 24",(req.subject,)).fetchall()
+    if not rows: raise HTTPException(404,'No synthetic timeline for that subject')
+    try: return ml_call('/fasting/batch',[record_row(r,True) for r in rows])
+    except Exception: raise HTTPException(503,'Fasting model unavailable; retry later')
+
+@app.get('/api/fingerprint')
+def fingerprint():
+    with closing(archive_connection()) as conn:
+        fields=','.join("AVG(json_extract(features,'$."+s+"_peak'))" for s in SENSORS)
+        rows=conn.execute("SELECT label,COUNT(*),"+fields+" FROM runs WHERE json_extract(meta,'$.origin')='simulated' GROUP BY label ORDER BY label").fetchall()
+    return {'origin':'simulated','items':[{'label':r[0],'count':r[1],'peaks':dict(zip(SENSORS,list(r)[2:]))} for r in rows]}
 
 @app.get('/api/campaign')
 def campaign_status():

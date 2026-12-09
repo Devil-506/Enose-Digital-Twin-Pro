@@ -1,9 +1,9 @@
 name: Train and validate ML model
 on:
   push:
-    paths: ['ml/**', 'emulator/**', 'common.py', 'simulator.py', 'train.py', 'db.py', 'firmware/include/config.h', '.github/workflows/ml.yml']
+    paths: ['ml/**', 'emulator/**', 'common.py', 'simulator.py', 'train.py', 'analysis.py', 'study_tools.py', 'db.py', 'firmware/include/config.h', '.github/workflows/ml.yml']
   pull_request:
-    paths: ['ml/**', 'emulator/**', 'common.py', 'simulator.py', 'train.py', 'db.py', 'firmware/include/config.h', '.github/workflows/ml.yml']
+    paths: ['ml/**', 'emulator/**', 'common.py', 'simulator.py', 'train.py', 'analysis.py', 'study_tools.py', 'db.py', 'firmware/include/config.h', '.github/workflows/ml.yml']
   workflow_dispatch:
 permissions:
   contents: read

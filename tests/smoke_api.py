@@ -41,3 +41,15 @@ met=get('/api/metabolic'); assert len(met['items'])>=12
 assert len({r['subject'] for r in met['items']})>=2
 assert all(0<=r['hours_fasted']<=16 and r['origin']=='simulated' for r in met['items'])
 print('PASS: bounded real timeline generation, persistent simulated archive, subject metadata and provenance')
+
+m=get('/api/model'); assert m['research']['origin']=='simulated'
+assert m['research']['regression']['holdout_runs']>0
+subject=met['items'][0]['subject']
+est=get('/api/metabolic/estimate',{'subject':subject}); assert est['origin']=='simulated' and len(est['items'])==6
+assert all(x['estimate_h'] is None or 0<=x['estimate_h']<=16 for x in est['items'])
+assert get('/api/fingerprint')['items']
+wait(lambda:get('/api/state')['twin']['fsm_state']=='READY')
+get('/api/command',{'action':'scenario','scenario':'weak_pump'})
+assert get('/api/state')['scenario']=='weak_pump'
+get('/api/command',{'action':'reset'})
+print('PASS: trained fasting regression, synthetic-only timeline estimates, fingerprint, and virtual fault injection')
