@@ -51,6 +51,10 @@ with sync_playwright() as p:
     page.locator('#archiveRows button').first.click(); expect(page.locator('#archiveDetail')).to_be_visible()
     with page.expect_download() as d: page.click('#recordCsv')
     assert d.value.suggested_filename=='enose-archive-run.csv'
+    page.select_option('#campaignPreset','timeline'); expect(page.locator('#campaignStart')).to_be_enabled(timeout=15000)
+    page.click('#campaignStart'); expect(page.locator('#campaignStatus')).to_contain_text('synthetic measurements saved',timeout=120000)
+    with page.expect_download() as d: page.click('#exportArchive')
+    assert d.value.suggested_filename=='enose-synthetic-dataset.json'
     go('metabolic'); expect(page.locator('#metRows tr').first).to_be_visible(timeout=15000)
     expect(page.locator('#metCount')).to_have_text('6')
     expect(page.locator('#metStatus')).to_contain_text('Known simulated input')
@@ -62,6 +66,11 @@ with sync_playwright() as p:
     for route in ['overview','acquisition','twin','signals','cohort','metabolic','model','hardware','studio','demo']:
         go(route); page.wait_for_timeout(150)
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth+2'), route+' mobile overflow'
+    other=browser.new_page(); other.goto(BASE,wait_until='domcontentloaded')
+    expect(other.locator('#connection')).to_contain_text('API connected',timeout=30000)
+    expect(other.locator('#runs')).to_have_text('0')
+    other.locator('nav a[data-route="cohort"]').click(); expect(other.locator('#archiveTotal')).to_have_text('0',timeout=15000)
+    other.close()
     assert not errors,errors
     print('PASS: eight workspaces, theme persistence, synchronized twin, acquisition, ML, exports, archive, hardware isolation, mobile layout')
     browser.close()

@@ -1,9 +1,10 @@
 """HTTP-level smoke test of complete proxy/API/ML stack."""
-import json, os, time, urllib.request, urllib.error, urllib.parse
+import json, os, time, urllib.request, urllib.error, urllib.parse, http.cookiejar
 BASE=os.getenv('ENOSE_WEB_URL','http://localhost:8080').rstrip('/')
+opener=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 def get(path, body=None):
     req=urllib.request.Request(BASE+path, data=json.dumps(body).encode() if body is not None else None, headers={'Content-Type':'application/json'})
-    with urllib.request.urlopen(req,timeout=10) as r:
+    with opener.open(req,timeout=10) as r:
         raw=r.read().decode(); return json.loads(raw) if 'application/json' in r.headers.get('Content-Type','') else raw
 
 def wait(fn,seconds=40):
@@ -56,3 +57,11 @@ get('/api/command',{'action':'scenario','scenario':'weak_pump'})
 assert get('/api/state')['scenario']=='weak_pump'
 get('/api/command',{'action':'reset'})
 print('PASS: trained fasting regression, synthetic-only timeline estimates, fingerprint, and virtual fault injection')
+
+export=get('/api/archive/export'); assert export['count']>=13 and all('_session' not in r['meta'] for r in export['runs'])
+other=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+with other.open(BASE+'/api/state') as res: assert json.load(res)['runs']==0
+with other.open(BASE+'/api/archive') as res: assert json.load(res)['total']==0
+try: other.open(BASE+'/api/archive/'+urllib.parse.quote(export['runs'][0]['run_id'],safe='')); raise AssertionError('Cross-session record exposed')
+except urllib.error.HTTPError as e: assert e.code==404
+print('PASS: independent browser laboratories and full scoped archive export')

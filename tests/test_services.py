@@ -30,5 +30,9 @@ def test_virtual_and_storage(tmp_path,run,monkeypatch):
         assert client.post('/api/command',json={'action':'speed','speed':99}).status_code==422
         assert client.post('/api/command',json={'action':'invalid'}).status_code==422
         assert 'syncTwin' in client.get('/api/twin').text
-        b.store(run,'simulated'); assert (tmp_path/'simulated.db').exists()
+        b.store(run,'simulated',client.cookies.get(b.SESSION_COOKIE)); assert (tmp_path/'simulated.db').exists()
+        assert client.get('/api/archive').json()['total']==1
+        assert client.get('/api/archive/export').json()['count']==1
+        client.cookies.clear(); assert client.get('/api/archive').json()['total']==0
+        assert client.get('/api/archive/'+run['run_id']).status_code==404
         b.store({**run,'meta':{'origin':'hardware'}},'hardware'); assert (tmp_path/'hardware.db').exists()

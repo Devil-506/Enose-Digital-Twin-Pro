@@ -21,9 +21,6 @@ jobs:
           done
           exit 1
       - run: python tests/smoke_api.py
-      - name: Reset virtual bench
-        run: |
-          curl -fsS -X POST http://localhost:8080/api/command -H 'Content-Type: application/json' -d '{"action":"reset"}'
       - run: pip install playwright
       - run: playwright install --with-deps chromium
       - run: python tests/smoke_web.py
