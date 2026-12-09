@@ -1,0 +1,117 @@
+{
+  "schema_version": 1,
+  "origin": "simulated",
+  "purpose": "research demonstration only",
+  "name": "logreg",
+  "classes": [
+    "acetone",
+    "ammonia",
+    "breath_fasted",
+    "breath_fed",
+    "clean",
+    "ethanol"
+  ],
+  "features": [
+    "mq135_peak",
+    "mq135_auc",
+    "mq135_slope5",
+    "mq135_t_peak",
+    "mq135_recovery",
+    "mq3_peak",
+    "mq3_auc",
+    "mq3_slope5",
+    "mq3_t_peak",
+    "mq3_recovery",
+    "mq8_peak",
+    "mq8_auc",
+    "mq8_slope5",
+    "mq8_t_peak",
+    "mq8_recovery",
+    "mq138_peak",
+    "mq138_auc",
+    "mq138_slope5",
+    "mq138_t_peak",
+    "mq138_recovery",
+    "temp",
+    "rh_base",
+    "rh_peak",
+    "rh_jump"
+  ],
+  "training_runs": 144,
+  "training_subjects": 12,
+  "holdout_runs": 48,
+  "holdout_subjects": 12,
+  "grouped_folds": 5,
+  "grouped_cv_balanced_accuracy": 0.9722222222222223,
+  "holdout_balanced_accuracy": 0.9583333333333334,
+  "holdout_confusion": [
+    [
+      8,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      8,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      6,
+      2,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      8,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      8,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      0,
+      8
+    ]
+  ],
+  "candidates": [
+    {
+      "name": "logreg",
+      "grouped_cv_balanced_accuracy": 0.9722222222222223
+    },
+    {
+      "name": "svm_rbf",
+      "grouped_cv_balanced_accuracy": 0.9583333333333334
+    },
+    {
+      "name": "random_forest",
+      "grouped_cv_balanced_accuracy": 0.9652777777777778
+    }
+  ],
+  "sklearn_version": "1.8.0",
+  "seeds": [
+    47,
+    883
+  ],
+  "sha256": "2182ee60ae67846e615c8019613673503df798e39fbda44bd0cbe31ad8715982"
+}

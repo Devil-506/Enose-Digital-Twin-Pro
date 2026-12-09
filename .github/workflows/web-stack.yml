@@ -1,0 +1,32 @@
+name: Docker web stack
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: docker compose config --quiet
+      - run: docker compose up --build -d
+      - name: Wait for services
+        run: |
+          for i in $(seq 1 90); do
+            if curl -fsS http://localhost:8080/api/model > /dev/null; then exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - run: python tests/smoke_api.py
+      - name: Reset virtual bench
+        run: curl -fsS -X POST http://localhost:8080/api/command -H 'Content-Type: application/json' -d '{"action":"reset"}'
+      - run: pip install playwright
+      - run: playwright install --with-deps chromium
+      - run: python tests/smoke_web.py
+      - if: always()
+        run: docker compose logs --tail=150
+      - if: always()
+        run: docker compose down -v

@@ -1,0 +1,30 @@
+"""HTTP-level smoke test of complete proxy/API/ML stack."""
+import json, os, time, urllib.request, urllib.error
+BASE=os.getenv('ENOSE_WEB_URL','http://localhost:8080').rstrip('/')
+def get(path, body=None):
+    req=urllib.request.Request(BASE+path, data=json.dumps(body).encode() if body is not None else None, headers={'Content-Type':'application/json'})
+    with urllib.request.urlopen(req,timeout=10) as r:
+        raw=r.read().decode(); return json.loads(raw) if 'application/json' in r.headers.get('Content-Type','') else raw
+
+def wait(fn,seconds=40):
+    deadline=time.monotonic()+seconds
+    while time.monotonic()<deadline:
+        x=fn()
+        if x: return x
+        time.sleep(.25)
+    raise AssertionError('Timeout waiting for system state')
+
+assert 'Electronic nose' in get('/')
+assert get('/api/health')['status']=='ok'
+m=get('/api/model'); assert m['origin']=='simulated' and m['holdout_runs']>0
+assert 'syncTwin' in get('/api/twin?mode=virtual')
+try: get('/api/twin/state?mode=hardware'); raise AssertionError('Hardware must be unavailable')
+except urllib.error.HTTPError as e: assert e.code==503
+wait(lambda:get('/api/state')['twin']['fsm_state']=='READY')
+get('/api/command',{'action':'speed','speed':30}); get('/api/command',{'action':'start','source':'acetone'})
+def finished():
+    s=get('/api/state'); return s if s['runs']>=1 and not s['prediction_pending'] else None
+s=wait(finished); assert s['prediction'] is not None,s['prediction_error']; assert s['prediction']['label']=='acetone',s['prediction']; assert s['last_run']['meta']['origin']=='simulated'; assert len(s['last_run']['curves']['mq135'])==300
+assert abs(sum(s['prediction']['scores'].values())-1)<1e-6
+print('PASS: frontend HTTP, proxy, ML metrics, twin endpoint, hardware freshness guard, full virtual acquisition, persistence and remote ML classification')
+print('prediction:',s['prediction'])

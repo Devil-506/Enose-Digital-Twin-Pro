@@ -1,0 +1,150 @@
+"""Single-process API. Shared virtual bench; hardware telemetry is read-only."""
+import os, time, threading, json, sqlite3, logging, math, uuid
+from pathlib import Path
+from contextlib import asynccontextmanager, closing
+from collections import deque
+from urllib.request import Request, urlopen
+from fastapi import FastAPI, HTTPException, Response
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field
+import db, alerts
+from common import SENSORS
+from digital_twin import build_twin_state, render_digital_twin_html
+from emulator.config import load_config
+from emulator.device import Device
+from emulator.world import World, SOURCES
+from devicelink import valid_raw
+
+log=logging.getLogger('enose'); cfg=load_config(); DATA=Path(os.getenv('DATA_DIR','data')); ML=os.getenv('ML_URL', 'http://'+os.getenv('ML_HOSTPORT','localhost:8001')).rstrip('/')
+lock=threading.RLock(); stop=threading.Event(); virtual=None; hardware={}; hardware_monitor=alerts.LiveMonitor(); mqtt_client=None; mqtt_connected=False
+
+def store(run, origin):
+    DATA.mkdir(parents=True,exist_ok=True)
+    run['meta']={**run.get('meta',{}),'origin':origin}; run.setdefault('day','unknown')
+    with closing(db.connect(str(DATA/f'{origin}.db'))) as conn: db.save_run(conn,run)
+
+def ml_call(path, body=None):
+    req=Request(ML+path,data=json.dumps(body).encode() if body is not None else None,headers={'Content-Type':'application/json'})
+    with urlopen(req,timeout=5) as r: return json.load(r)
+
+class Virtual:
+    def __init__(self):
+        self.world=World(cfg,seed=47); self.device=Device(self.world,cfg,'emu-web-'+uuid.uuid4().hex[:8]); self.device.skip_warmup()
+        self.monitor=alerts.LiveMonitor(); self.history=deque(maxlen=180); self.last_run=None; self.pred=None; self.pred_error=None; self.speed=20; self.count=0; self.pending=False; self.last_alert_t=0
+        for _ in range(1000):
+            if self.device.state=='READY': break
+            self.device.tick()
+    def step(self):
+        for _ in range(self.speed): self.device.tick()
+        raw=self.device.raw_payload(); self.history.append({'t':raw['t'],'values':[round(1-r/ref,4) for r,ref in zip(raw['rs'],raw['ref'])]})
+        if self.world.t-self.last_alert_t>=1:
+            self.monitor.update(self.world.t,raw['state'],raw['rs'],raw['ref'],raw['volts'],raw['rh'],raw['temp'],raw['duty']); self.last_alert_t=self.world.t
+        runs=self.device.pop_runs()
+        if runs:
+            self.last_run=runs[-1]; self.count+=len(runs); self.pred=None; self.pred_error=None; self.pending=True
+        return runs
+    def twin(self):
+        d=self.device; w=self.world
+        return build_twin_state(mode='virtual',device_id=d.id,fsm_state=d.state,elapsed_s=w.t-d.state_start,uptime_s=w.t,rs=d.rs,ref_rs=d.ref_rs,volts=d.volts,temp=d.temp,rh=d.rh,duty=d.duty,oled_lines=d.oled_lines(),cfg=cfg,active_alerts=self.monitor.visible(),last_pred=self.pred,source_hint=w.source,chamber_gas_frac=w.f,vcc=w.vcc,theme='dark')
+
+def loop():
+    global virtual
+    while not stop.wait(.2):
+        try:
+            with lock: v=virtual; runs=v.step()
+            for run in runs:
+                try:
+                    store(run,'simulated'); pred=ml_call('/predict',run) if run['label'] in ('clean','ethanol','acetone','ammonia','breath_fed','breath_fasted') else None
+                    with lock:
+                        if virtual is v and v.last_run is run: v.pred=pred; v.pending=False; v.pred_error=None if pred else 'Scenario outside model classes'
+                except Exception as exc:
+                    log.warning('Run processing: %s',type(exc).__name__)
+                    with lock:
+                        if virtual is v: v.pred_error='Model or storage unavailable'; v.pending=False
+        except Exception: log.exception('Simulation tick failed')
+
+def mqtt_start():
+    global mqtt_client
+    host=os.getenv('MQTT_HOST'); device=os.getenv('MQTT_DEVICE','enose01')
+    if not host: return
+    import paho.mqtt.client as mqtt
+    client=mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+    user=os.getenv('MQTT_USERNAME'); password=os.getenv('MQTT_PASSWORD')
+    if user: client.username_pw_set(user,password)
+    tls=os.getenv('MQTT_TLS','1')=='1'
+    if tls: client.tls_set()
+    def connected(c,u,flags,rc,props):
+        global mqtt_connected
+        mqtt_connected=not rc.is_failure
+        if mqtt_connected: c.subscribe(f'enose/{device}/raw'); c.subscribe(f'enose/{device}/run',qos=1)
+    def disconnected(c,u,flags,rc,props):
+        global mqtt_connected
+        mqtt_connected=False
+    def received(c,u,msg):
+        try:
+            if len(msg.payload)>500_000: return
+            payload=json.loads(msg.payload); kind=msg.topic.rsplit('/',1)[-1]
+            if kind=='raw' and valid_raw(payload):
+                if payload.get('origin')!='hardware': return
+                duty=payload.get('duty')
+                if not isinstance(duty,list) or len(duty)!=2 or not all(type(x) is int and 0<=x<=255 for x in duty): return
+                elapsed=payload.get('elapsed_s')
+                if not isinstance(elapsed,(int,float)) or not math.isfinite(elapsed) or elapsed<0: return
+                with lock:
+                    hardware_monitor.update(time.monotonic(),payload['state'],payload['rs'],payload['ref'],payload['volts'],payload['rh'],payload['temp'],payload['duty']); hardware.update(raw=payload, received=time.monotonic())
+            elif kind=='run':
+                db.validate_run(payload)
+                if payload.get('meta',{}).get('origin')=='hardware': store(payload,'hardware')
+        except Exception: log.warning('Rejected MQTT packet')
+    client.on_connect=connected; client.on_disconnect=disconnected; client.on_message=received
+    client.connect_async(host,int(os.getenv('MQTT_PORT','8883' if tls else '1883')),30); client.loop_start(); mqtt_client=client
+
+@asynccontextmanager
+async def lifespan(app):
+    global virtual
+    stop.clear(); virtual=Virtual(); thread=threading.Thread(target=loop,daemon=True); thread.start(); mqtt_start()
+    try: yield
+    finally:
+        stop.set(); thread.join(timeout=7)
+        if mqtt_client: mqtt_client.disconnect(); mqtt_client.loop_stop()
+
+app=FastAPI(title='E-Nose Digital Twin API',version='10.0',lifespan=lifespan,docs_url='/api/docs',openapi_url='/api/openapi.json',redoc_url=None)
+@app.get('/api/health')
+def health(): return {'status':'ok','version':'10.0','mqtt_connected':mqtt_connected,'hardware_configured':bool(os.getenv('MQTT_HOST'))}
+@app.get('/api/model')
+def model():
+    try: return ml_call('/metrics')
+    except Exception: raise HTTPException(503,'ML service unavailable')
+@app.get('/api/state')
+def state():
+    with lock:
+        v=virtual; t=v.twin(); r=v.last_run
+        return {'twin':t,'source':v.world.source,'speed':v.speed,'history':list(v.history),'runs':v.count,'prediction':v.pred,'prediction_pending':v.pending,'prediction_error':v.pred_error,'last_run':r if r else None,'hardware':{'connected':mqtt_connected,'fresh':bool(hardware.get('received') and time.monotonic()-hardware['received']<5)}}
+class Command(BaseModel):
+    action:str; source:str='clean'; speed:int=Field(20,ge=1,le=30)
+@app.post('/api/command')
+def command(cmd:Command):
+    global virtual
+    with lock:
+        v=virtual
+        if cmd.action=='reset': virtual=Virtual()
+        elif cmd.action=='speed': v.speed=cmd.speed
+        elif cmd.action=='start':
+            if v.device.state!='READY' or v.pending or v.device.start_requested: raise HTTPException(409,'Wait until READY and previous prediction completed')
+            if cmd.source not in SOURCES or cmd.source=='custom': raise HTTPException(422,'Unsupported source')
+            v.world.source=cmd.source; v.device.handle({'cmd':'start','label':cmd.source,'subject':'virtual-demo','ts':int(time.time()),'day':time.strftime('%Y-%m-%d')})
+        elif cmd.action in ('abort','purge'): v.device.handle({'cmd':cmd.action})
+        else: raise HTTPException(422,'Unknown command')
+    return {'ok':True}
+@app.get('/api/twin/state')
+def twin_state(mode:str='virtual'):
+    with lock:
+        if mode=='virtual': return virtual.twin()
+        if mode!='hardware': raise HTTPException(422,'Unknown mode')
+        if not mqtt_connected or not hardware.get('received') or time.monotonic()-hardware['received']>=5: raise HTTPException(503,'Hardware telemetry unavailable or stale')
+        r=hardware['raw']; return build_twin_state(mode='mqtt',device_id='physical-device',fsm_state=r['state'],elapsed_s=r['elapsed_s'],uptime_s=r['t'],rs=r['rs'],ref_rs=r['ref'],volts=r['volts'],temp=r['temp'],rh=r['rh'],duty=r['duty'],cfg=cfg,active_alerts=hardware_monitor.visible(),theme='dark')
+@app.get('/api/twin',response_class=HTMLResponse)
+def twin(mode:str='virtual'):
+    markup=render_digital_twin_html(twin_state(mode)); mode='hardware' if mode=='hardware' else 'virtual'
+    refresh='''<script>let busy=false; async function syncTwin(){if(busy)return;busy=true;try{const r=await fetch('/api/twin/state?mode=MODE',{cache:'no-store'});if(!r.ok)throw Error();Object.assign(STATE,await r.json());renderFSM();renderSensorBars();selectComp(selectedComp);renderMetabolic();renderDiag();const put=(id,v)=>{const e=document.getElementById(id);if(e)e.textContent=v};const attr=(id,k,v)=>{const e=document.getElementById(id);if(e)e.setAttribute(k,v)};put('devMeta','ID: '+STATE.device_id+' · '+STATE.uptime_s+'s · nominal '+STATE.vcc+'V');put('healthVal',STATE.diag.health_score+'%');put('p1Duty','P1 '+Math.round(STATE.pump_dose*100/255)+'%');put('p2Duty','P2 '+Math.round(STATE.pump_purge*100/255)+'%');put('gasLevel','VOC response proxy '+Math.round(STATE.chamber_gas_frac*100)+'%');put('bmeValue',STATE.temp+'°C · '+STATE.rh+'%');put('espState','State: '+STATE.fsm_state+' · 5 Hz');put('railValue','A0–A3 · nominal '+STATE.vcc+'V');for(let i=0;i<4;i++)put('oled'+i,STATE.oled_lines[i]||'');attr('gasGlow0','stop-color',STATE.gas_color);attr('gasGlow0','stop-opacity',0.08+0.38*STATE.chamber_gas_frac);attr('gasGlow1','stop-color',STATE.gas_color);attr('doseFlow','opacity',STATE.pump_dose?0.85:0);attr('doseFlow','stroke',STATE.gas_color);attr('purgeFlow','opacity',STATE.pump_purge?0.85:0);attr('exhaustFlow','opacity',STATE.pump_dose||STATE.pump_purge?0.7:0);attr('exhaustFlow','stroke',STATE.pump_purge?'#38bdf8':STATE.gas_color);document.getElementById('syncStatus').textContent='Live synchronized · '+STATE.fsm_state;}catch(e){document.getElementById('syncStatus').textContent='Telemetry unavailable — last snapshot';}finally{busy=false;}}setInterval(syncTwin,1000);</script>'''.replace('MODE',mode)
+    return HTMLResponse(markup.replace('</body>','<div id="syncStatus" style="position:fixed;bottom:0;right:0;background:#111b2e;color:#e2e8f0;padding:5px 12px;font:12px sans-serif">Synchronizing…</div>'+refresh+'</body>'),headers={'Cache-Control':'no-store'})

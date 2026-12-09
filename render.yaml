@@ -1,0 +1,49 @@
+# Three Docker services, only the frontend is exposed publicly.
+services:
+  - type: pserv
+    name: enose-ml
+    runtime: docker
+    plan: 0.5c-512mb
+    region: frankfurt
+    dockerfilePath: ./ml/Dockerfile
+    dockerContext: .
+    envVars:
+      - key: PORT
+        value: '8001'
+  - type: pserv
+    name: enose-api
+    runtime: docker
+    plan: 0.5c-512mb
+    region: frankfurt
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: .
+    envVars:
+      - key: PORT
+        value: '8000'
+      - key: ML_HOSTPORT
+        fromService:
+          type: pserv
+          name: enose-ml
+          property: hostport
+      - key: DATA_DIR
+        value: /data
+    disk:
+      name: enose-data
+      mountPath: /data
+      sizeGB: 1
+  - type: web
+    name: enose-web
+    runtime: docker
+    plan: 0.5c-512mb
+    region: frankfurt
+    dockerfilePath: ./frontend/Dockerfile
+    dockerContext: .
+    healthCheckPath: /
+    envVars:
+      - key: PORT
+        value: '10000'
+      - key: API_UPSTREAM
+        fromService:
+          type: pserv
+          name: enose-api
+          property: hostport

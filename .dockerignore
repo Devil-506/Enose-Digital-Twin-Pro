@@ -1,0 +1,11 @@
+.git
+.venv
+**/__pycache__
+.pytest_cache
+firmware/host_test
+firmware/.pio
+artifacts
+*.db*
+*.joblib
+.env
+data

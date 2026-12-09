@@ -1,0 +1,24 @@
+services:
+  frontend:
+    build: {context: ., dockerfile: frontend/Dockerfile}
+    ports: ["8080:8080"]
+    environment: {API_UPSTREAM: "backend:8000", PORT: "8080"}
+    depends_on: [backend]
+  backend:
+    build: {context: ., dockerfile: backend/Dockerfile}
+    environment:
+      ML_URL: http://ml:8001
+      PORT: "8000"
+      MQTT_HOST: ${MQTT_HOST:-}
+      MQTT_PORT: ${MQTT_PORT:-8883}
+      MQTT_TLS: ${MQTT_TLS:-1}
+      MQTT_USERNAME: ${MQTT_USERNAME:-}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-}
+      MQTT_DEVICE: ${MQTT_DEVICE:-enose01}
+    volumes: [enose-data:/data]
+    depends_on: [ml]
+  ml:
+    build: {context: ., dockerfile: ml/Dockerfile}
+    environment: {PORT: "8001"}
+volumes:
+  enose-data:

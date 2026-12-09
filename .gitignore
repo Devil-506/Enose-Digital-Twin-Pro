@@ -1,0 +1,25 @@
+# Local environments and Python caches
+.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+# Local measurement data and model artefacts
+*.db
+*.db-*
+*.joblib
+backups/
+*.log
+.env
+# Generated firmware outputs
+firmware/.pio/
+firmware/host_test/host_test
+firmware/host_test/hostrun*
+# Editor / system
+.vscode/
+.DS_Store
+Thumbs.db
+artifacts/
+data/
+
+# Recreated automatically by the host test (pinned ArduinoJson v6.21.5)
+firmware/host_test/.libs/
