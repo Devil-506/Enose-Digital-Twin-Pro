@@ -8,6 +8,7 @@ with sync_playwright() as p:
     page.on('pageerror',lambda err: errors.append(str(err)))
     page.goto(BASE,wait_until='domcontentloaded')
     expect(page.locator('#connection')).to_contain_text('API connected',timeout=30000)
+    assert page.evaluate('new Set([...document.querySelectorAll("[id]")].map(e=>e.id)).size === document.querySelectorAll("[id]").length'), 'Duplicate DOM IDs'
     def go(route):
         page.locator('nav a[data-route="'+route+'"]').click()
         expect(page.locator('section#'+route)).to_be_visible()
@@ -39,7 +40,9 @@ with sync_playwright() as p:
     page.locator('#archiveRows button').first.click(); expect(page.locator('#archiveDetail')).to_be_visible()
     with page.expect_download() as d: page.click('#recordCsv')
     assert d.value.suggested_filename=='enose-archive-run.csv'
-    go('metabolic'); expect(page.locator('#metStatus')).to_contain_text('No timeline data',timeout=15000)
+    go('metabolic'); expect(page.locator('#metRows tr').first).to_be_visible(timeout=15000)
+    expect(page.locator('#metCount')).to_have_text('6')
+    expect(page.locator('#metStatus')).to_contain_text('Known simulated input')
     go('hardware'); expect(page.locator('#hwBroker')).to_have_text('Offline',timeout=15000)
     page.set_viewport_size({'width':390,'height':844})
     for route in ['overview','acquisition','twin','signals','cohort','metabolic','model','hardware']:

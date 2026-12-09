@@ -33,3 +33,11 @@ r=get('/api/archive/'+urllib.parse.quote(a['items'][0]['run_id'],safe='')); asse
 assert get('/api/campaign')['status']=='idle'
 assert get('/api/metabolic')['origin']=='simulated'
 print('PASS: archive metadata, complete stored curves, simulation-only metabolic and campaign endpoints')
+
+job=get('/api/campaign',{'preset':'timeline','seed':47}); assert job['total']==12
+job=wait(lambda:(s if (s:=get('/api/campaign'))['status']!='running' else None),seconds=120)
+assert job['status']=='complete' and job['done']==12,job
+met=get('/api/metabolic'); assert len(met['items'])>=12
+assert len({r['subject'] for r in met['items']})>=2
+assert all(0<=r['hours_fasted']<=16 and r['origin']=='simulated' for r in met['items'])
+print('PASS: bounded real timeline generation, persistent simulated archive, subject metadata and provenance')
