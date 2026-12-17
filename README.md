@@ -1,5 +1,7 @@
 # E-Nose Digital Twin
 
+[← Portfolio biomédical / Biomedical engineering portfolio](https://github.com/Devil-506/ai_chatbot_frontend/blob/main/PORTFOLIO.md)
+
 A virtual electronic nose for studying how a sensor chamber responds to different samples. The browser console follows a run from simulated ESP32 telemetry through feature extraction and classification. No physical device is required.
 
 [Simulation results](docs/simulation-benchmark.json) · [Firmware](firmware/) · [Emulator](emulator/) · [Training pipeline](ml/train_model.py) · [Service tests](tests/test_services.py)
