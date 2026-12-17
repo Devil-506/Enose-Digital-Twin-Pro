@@ -4,6 +4,10 @@ A virtual electronic nose for studying how a sensor chamber responds to differen
 
 [Simulation results](docs/simulation-benchmark.json) · [Firmware](firmware/) · [Emulator](emulator/) · [Training pipeline](ml/train_model.py) · [Service tests](tests/test_services.py)
 
+## Where did the model make mistakes?
+
+[Explore the six simulated classes](https://ai-chatbot-frontend-bay.vercel.app/labs/capteurs.html) or run `python docs/inspect_errors.py` to verify the reported balanced accuracy and obtain precision and recall per class. Two of eight simulated fasted samples were classified as fed. That reduces recall for the fasted class to 75%, even though the overall balanced accuracy exceeds 95%.
+
 ## What the experiment shows
 
 A logistic regression model trained on **144 simulated runs** from 12 synthetic subjects. Model selection used five-fold cross-validation grouped by subject. On 48 additional runs from 12 different synthetic subjects, balanced accuracy was **95.8%** across six sample classes.
