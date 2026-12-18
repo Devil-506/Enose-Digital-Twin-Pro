@@ -49,6 +49,15 @@ def origin_for(device, meta):
     return "simulated" if str(device).startswith(("emu", "sim")) else "unknown"
 
 
+def _finite_numeric(value):
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value)
+    except (OverflowError, ValueError):
+        return False
+
+
 def validate_run(payload):
     if not isinstance(payload, dict) or not isinstance(payload.get("run_id"), str) or not payload["run_id"].strip():
         raise ValueError("invalid run ID")
@@ -56,12 +65,12 @@ def validate_run(payload):
     if not isinstance(curves, dict) or set(curves) != set(SENSORS):
         raise ValueError("run must contain all four sensor curves")
     for curve in curves.values():
-        if not isinstance(curve, list) or not 1 <= len(curve) <= 10000 or not all(isinstance(v, (int, float)) and math.isfinite(v) for v in curve):
+        if not isinstance(curve, list) or not 1 <= len(curve) <= 10000 or not all(type(v) in (int, float) and _finite_numeric(v) for v in curve):
             raise ValueError("sensor curves must contain finite numeric samples")
     if len({len(c) for c in curves.values()}) != 1:
         raise ValueError("sensor curves must have equal length")
     for key in ("temp", "rh_base", "rh_peak"):
-        if not isinstance(payload.get(key), (int, float)) or not math.isfinite(payload[key]):
+        if not _finite_numeric(payload.get(key)):
             raise ValueError(f"invalid {key}")
     if not isinstance(payload.get("meta", {}), dict):
         raise ValueError("invalid run metadata")
