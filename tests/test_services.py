@@ -20,6 +20,20 @@ def test_model_contract(run):
         assert client.post('/fasting/batch',json=[hardware]).status_code==422
         malformed={**run,'curves':{}}; assert client.post('/predict',json=malformed).status_code==422
 
+def test_invalid_sensor_features(run):
+    from copy import deepcopy
+    with TestClient(app) as client:
+        malformed=deepcopy(run)
+        first=next(iter(malformed['curves']))
+        malformed['curves'][first][0]=True
+        assert client.post('/predict',json=malformed).status_code==422
+        malformed=deepcopy(run)
+        malformed['rh_base']=False
+        assert client.post('/predict',json=malformed).status_code==422
+        malformed=deepcopy(run)
+        malformed['curves'][first]=[1e308]*300
+        assert client.post('/predict',json=malformed).status_code==422
+
 def test_virtual_and_storage(tmp_path,run,monkeypatch):
     import backend.app as b
     monkeypatch.setattr(b,'DATA',tmp_path); monkeypatch.delenv('MQTT_HOST',raising=False)
