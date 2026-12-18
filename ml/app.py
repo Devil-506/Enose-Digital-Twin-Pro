@@ -29,7 +29,14 @@ def checked_features(run):
     except (ValueError,TypeError,KeyError) as exc: raise HTTPException(422,str(exc))
     if origin_for(run.get('device'),run.get('meta',{}))!='simulated': raise HTTPException(422,'Simulation-trained model cannot classify hardware measurements')
     if any(len(c)!=300 for c in run['curves'].values()): raise HTTPException(422,'Expected 300 samples per channel at 5 Hz')
-    return extract_features(run['curves'],run['temp'],run['rh_base'],run['rh_peak'])
+    try:
+        with np.errstate(over='raise', invalid='raise', divide='raise'):
+            features=extract_features(run['curves'],run['temp'],run['rh_base'],run['rh_peak'])
+        if not np.isfinite([features[k] for k in FEATURE_NAMES]).all():
+            raise ValueError('Non-finite derived features')
+    except (FloatingPointError, OverflowError, ValueError) as exc:
+        raise HTTPException(422,'Invalid derived sensor features') from exc
+    return features
 
 def fasting_estimate(run,feats):
     if not str(run.get('label','')).startswith('breath') or not run.get('meta',{}).get('breath_ok') or run.get('meta',{}).get('scenario','normal')!='normal': return None
